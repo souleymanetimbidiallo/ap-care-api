@@ -14,6 +14,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -98,6 +100,72 @@ class ApCareApiApplicationTests {
 				.content("{\"phone\":\"+224620000001\",\"password\":\"Soin2026!\"}"))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.accessToken").isNotEmpty());
+	}
+
+	@Test
+	void managesGuestCartAndValidatesStock() throws Exception {
+		var added = mockMvc.perform(post("/api/v1/public/cart/items")
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"productSlug\":\"cerave-nettoyant-visage\",\"quantity\":2}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.itemCount").value(2))
+				.andExpect(jsonPath("$.subtotalGnf").value(240000))
+				.andReturn().getResponse().getContentAsString();
+		String cartToken = JsonPath.read(added, "$.token");
+
+		mockMvc.perform(post("/api/v1/public/cart/items").header("X-Cart-Token", cartToken)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"productSlug\":\"cerave-nettoyant-visage\",\"quantity\":99}"))
+				.andExpect(status().isConflict())
+				.andExpect(jsonPath("$.code").value("INSUFFICIENT_STOCK"));
+
+		mockMvc.perform(patch("/api/v1/public/cart/items").header("X-Cart-Token", cartToken)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"productSlug\":\"cerave-nettoyant-visage\",\"quantity\":1}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.itemCount").value(1));
+
+		mockMvc.perform(delete("/api/v1/public/cart/items").header("X-Cart-Token", cartToken)
+				.param("productSlug", "cerave-nettoyant-visage"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.items").isEmpty());
+	}
+
+	@Test
+	void createsAnIdempotentOrderFromCart() throws Exception {
+		var registration = mockMvc.perform(post("/api/v1/auth/register").contentType(MediaType.APPLICATION_JSON)
+				.content("{\"firstName\":\"Fatou\",\"lastName\":\"Bah\",\"phone\":\"+224620000002\",\"password\":\"Soin2026!\"}"))
+				.andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+		String access = JsonPath.read(registration, "$.accessToken");
+		var cart = mockMvc.perform(post("/api/v1/public/cart/items").contentType(MediaType.APPLICATION_JSON)
+				.content("{\"productSlug\":\"cerave-nettoyant-visage\",\"quantity\":2}"))
+				.andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+		String cartToken = JsonPath.read(cart, "$.token");
+		String key = java.util.UUID.randomUUID().toString();
+		String checkout = "{\"idempotencyKey\":\"" + key + "\",\"deliveryMode\":\"HOME_DELIVERY\",\"recipientName\":\"Fatou Bah\",\"recipientPhone\":\"+224620000002\",\"city\":\"Conakry\",\"district\":\"Ratoma\",\"addressLine\":\"Carrefour T5\"}";
+
+		var first = mockMvc.perform(post("/api/v1/orders").header("Authorization", "Bearer " + access).header("X-Cart-Token", cartToken)
+				.contentType(MediaType.APPLICATION_JSON).content(checkout))
+				.andExpect(status().isCreated()).andExpect(jsonPath("$.subtotalGnf").value(240000))
+				.andExpect(jsonPath("$.deliveryFeeGnf").value(20000)).andExpect(jsonPath("$.totalGnf").value(260000))
+				.andReturn().getResponse().getContentAsString();
+		String reference = JsonPath.read(first, "$.reference");
+
+		mockMvc.perform(post("/api/v1/orders").header("Authorization", "Bearer " + access).header("X-Cart-Token", cartToken)
+				.contentType(MediaType.APPLICATION_JSON).content(checkout))
+				.andExpect(status().isCreated()).andExpect(jsonPath("$.reference").value(reference));
+		mockMvc.perform(get("/api/v1/public/cart").header("X-Cart-Token", cartToken))
+				.andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty());
+
+		mockMvc.perform(post("/api/v1/orders/{reference}/payments", reference)
+				.header("Authorization", "Bearer " + access))
+				.andExpect(status().isCreated())
+				.andExpect(jsonPath("$.provider").value("MOCK"))
+				.andExpect(jsonPath("$.status").value("SUCCESS"))
+				.andExpect(jsonPath("$.redirectUrl").value(org.hamcrest.Matchers.containsString("payment=success")));
+
+		mockMvc.perform(get("/api/v1/orders/{reference}", reference).header("Authorization", "Bearer " + access))
+				.andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CONFIRMED"));
 	}
 
 }

@@ -10,9 +10,42 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import gn.apcare.api.catalog.application.CatalogNotFoundException;
 import gn.apcare.api.auth.application.AuthException;
+import gn.apcare.api.cart.application.CartException;
+import gn.apcare.api.orders.application.CheckoutException;
+import gn.apcare.api.payments.application.PaymentException;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+
+    @ExceptionHandler(PaymentException.class)
+    ResponseEntity<ApiError> handlePayment(PaymentException exception) {
+        var status = switch (exception.getCode()) {
+            case "ORDER_NOT_FOUND" -> HttpStatus.NOT_FOUND;
+            case "INVALID_WEBHOOK_SIGNATURE" -> HttpStatus.UNAUTHORIZED;
+            case "DJOMY_UNAVAILABLE" -> HttpStatus.SERVICE_UNAVAILABLE;
+            default -> HttpStatus.BAD_REQUEST;
+        };
+        return ResponseEntity.status(status).body(new ApiError(exception.getCode(), exception.getMessage(), java.util.Map.of(), Instant.now()));
+    }
+
+    @ExceptionHandler(CheckoutException.class)
+    ResponseEntity<ApiError> handleCheckout(CheckoutException exception) {
+        var status = switch (exception.getCode()) {
+            case "STOCK_CHANGED" -> HttpStatus.CONFLICT;
+            default -> HttpStatus.BAD_REQUEST;
+        };
+        return ResponseEntity.status(status).body(new ApiError(exception.getCode(), exception.getMessage(), java.util.Map.of(), Instant.now()));
+    }
+
+    @ExceptionHandler(CartException.class)
+    ResponseEntity<ApiError> handleCart(CartException exception) {
+        var status = switch (exception.getCode()) {
+            case "PRODUCT_NOT_FOUND", "CART_ITEM_NOT_FOUND" -> HttpStatus.NOT_FOUND;
+            case "INSUFFICIENT_STOCK", "PRODUCT_UNAVAILABLE" -> HttpStatus.CONFLICT;
+            default -> HttpStatus.BAD_REQUEST;
+        };
+        return ResponseEntity.status(status).body(new ApiError(exception.getCode(), exception.getMessage(), java.util.Map.of(), Instant.now()));
+    }
 
     @ExceptionHandler(AuthException.class)
     ResponseEntity<ApiError> handleAuth(AuthException exception) {
